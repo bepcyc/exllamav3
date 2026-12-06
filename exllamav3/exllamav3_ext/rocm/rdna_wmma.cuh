@@ -33,6 +33,10 @@ typedef int      int32x8_t __attribute__((ext_vector_type(8)));
 // below can take the HIP type and reinterpret without a conversion.
 typedef __bf16   bf16x16_t __attribute__((ext_vector_type(16)));
 
+// The AMDGPU WMMA builtins spell the bf16 operands as 16-bit integer vectors;
+// bf16 is a 2-byte container, so the bits pass through the cast unchanged.
+typedef short    int16x16_t __attribute__((ext_vector_type(16)));
+
 struct WmmaFragA
 {
     half16_t data;
@@ -527,7 +531,12 @@ __device__ __forceinline__ void mma_sync_bf16
 #if defined(EXL3_WMMA_EMULATED)
     c.data = rdna_wmma_emu::mma_f32_bf16(&b.data, &a.data, c.data);
 #else
-    c.data = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(b.data, a.data, c.data);
+    // The builtin takes the bf16 operands as 16-bit integer vectors; the bits
+    // are what the instruction consumes, so reinterpret rather than convert.
+    c.data = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(
+        reinterpret_cast<int16x16_t>(b.data),
+        reinterpret_cast<int16x16_t>(a.data),
+        c.data);
 #endif
 }
 
@@ -736,4 +745,3 @@ __device__ __forceinline__ void mem_fence()
 {
     __builtin_amdgcn_s_waitcnt(0);
 }
-
