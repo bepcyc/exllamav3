@@ -38,6 +38,7 @@ def test_architecture_is_registered():
 def test_prepare_inputs_sets_anchor_and_uses_dflash_attention_setup():
     import exllamav3.architecture.dflash2 as arch
     model = object.__new__(DFlash2Model)
+    model.recurrent_state_cls = None  # __init__ sets this; prepare_inputs reads it
     input_ids = torch.tensor([[42]])
     prepared = object()
 
@@ -74,16 +75,30 @@ def test_input_embedding_scale_is_applied():
 
 
 @pytest.mark.nogpu
-def test_tp_target_is_rejected_during_attach():
+def test_tp_target_attaches_during_attach():
+    # DFlash2 drafts on a single device and attaches to a tensor-parallel target:
+    # sample_from_state merges the head's top-k across ranks, so attach accepts the TP target
     model = object.__new__(DFlash2Model)
-    target = SimpleNamespace(loaded_tp = True)
+    model.config = SimpleNamespace(
+        vocab_size = 32000, hidden_size = 4096, mask_token_id = 3, target_layer_ids = [1],
+    )
 
-    try:
-        model.attach_to(target)
-    except NotImplementedError as exc:
-        assert "tensor-parallel targets" in str(exc)
-    else:
-        raise AssertionError("DFlash2 attached to a tensor-parallel target")
+    class InputLayer:
+        attached_model = None
+
+    model.input_layer = InputLayer()
+
+    class Target:  # a plain class: attach_to weakrefs the target, SimpleNamespace does not take one
+        loaded_tp = True
+        logit_layer_idx = 0
+        config = SimpleNamespace(vocab_size = 32000, hidden_size = 4096, num_hidden_layers = 64)
+
+    target = Target()
+
+    model.attach_to(target)
+
+    assert model.attached_model() is target
+    assert model.input_layer.attached_model() is target
 
 
 @pytest.mark.nogpu
@@ -361,6 +376,8 @@ def test_dflash2_block_keeps_fp32_residual_and_fp16_branches():
 @pytest.mark.nogpu
 def test_candidate_logit_scale_and_softcap_are_applied():
     class LMHead:
+        sparse_head = None  # the real LMHead carries this; sample_from_state reads it
+
         def prepare_for_device(self, state, params):
             return state
 
@@ -400,6 +417,8 @@ def test_candidate_logit_scale_and_softcap_are_applied():
 @pytest.mark.nogpu
 def test_sample_exports_selector_confidence_for_dynamic_drafting():
     class LMHead:
+        sparse_head = None  # the real LMHead carries this; sample_from_state reads it
+
         def prepare_for_device(self, state, params):
             return state
 
@@ -486,4 +505,3 @@ def test_selector_chains_candidates_from_anchor_and_returns_scores():
 
     assert path.tolist() == [[2, 1]]
     assert confidence.tolist() == [[4.0, 3.0]]
-
